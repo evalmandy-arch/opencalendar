@@ -14,7 +14,8 @@ const MODE_LABELS: Record<SignupMode, string> = { open: "Open to everyone", invi
 type Props = {
   settings: ResolvedSettings;
   envSignupMode: SignupMode;
-  providers: ("google" | "microsoft")[];
+  // The suite provider has no hide switch: it is shown whenever configured.
+  providers: ("google" | "microsoft" | "frappe")[];
   timeZones: string[];
 };
 

@@ -59,6 +59,10 @@ const baseSchema = z.object({
   MICROSOFT_TENANT_ID: z.preprocess(emptyToUndefined, z.string().default("common")),
   ZOOM_CLIENT_ID: optionalString,
   ZOOM_CLIENT_SECRET: optionalString,
+  /** Sign in with the suite's Frappe provider (all three or the provider is off). */
+  FRAPPE_OAUTH_BASE_URL: optionalString,
+  FRAPPE_OAUTH_CLIENT_ID: optionalString,
+  FRAPPE_OAUTH_CLIENT_SECRET: optionalString,
   JITSI_BASE_URL: z.preprocess(
     emptyToUndefined,
     z

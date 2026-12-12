@@ -18,7 +18,10 @@ export async function resetDatabase(db: Database): Promise<void> {
   );
 }
 
-export function testAuth(db: Database, overrides: { signupMode?: SignupMode } = {}) {
+export function testAuth(
+  db: Database,
+  overrides: { signupMode?: SignupMode; frappeSsoBaseUrl?: string } = {},
+) {
   const sent: EmailRequest[] = [];
   const auth = createAuth({
     db,
@@ -28,6 +31,9 @@ export function testAuth(db: Database, overrides: { signupMode?: SignupMode } = 
       SIGNUP_MODE: overrides.signupMode ?? "open",
       TRUSTED_PROXIES: ["127.0.0.1/32", "10.0.0.0/8"],
       oauth: { google: null, microsoft: null, zoom: null },
+      FRAPPE_OAUTH_BASE_URL: overrides.frappeSsoBaseUrl,
+      FRAPPE_OAUTH_CLIENT_ID: overrides.frappeSsoBaseUrl ? "suite-client" : undefined,
+      FRAPPE_OAUTH_CLIENT_SECRET: overrides.frappeSsoBaseUrl ? "suite-secret" : undefined,
     },
     sendEmail: async (payload) => {
       sent.push(payload);

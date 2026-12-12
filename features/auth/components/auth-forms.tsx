@@ -60,8 +60,12 @@ function useSubmit() {
   return { pending, status, run };
 }
 
-export type SocialProvider = "google" | "microsoft";
-const PROVIDER_LABELS: Record<SocialProvider, string> = { google: "Google", microsoft: "Microsoft" };
+export type SocialProvider = "google" | "microsoft" | "frappe";
+const PROVIDER_LABELS: Record<SocialProvider, string> = {
+  google: "Google",
+  microsoft: "Microsoft",
+  frappe: "Home Office account",
+};
 
 function SocialButtons({ providers, next = "/dashboard" }: { providers: SocialProvider[]; next?: string }) {
   if (providers.length === 0) return null;

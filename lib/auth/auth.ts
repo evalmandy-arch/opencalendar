@@ -12,6 +12,7 @@ import type { Env } from "@/lib/env";
 import type { EmailRequest } from "@/lib/jobs/queues";
 import { logger } from "@/lib/logger";
 import { promoteIfNoAdmin } from "./admin";
+import { frappeOAuthPlugin, frappeOAuthSettings, validateFrappeUserInfo } from "./frappe-sso";
 import { clearFailedLogins, hitAccountLimit, releaseLatestAttempt, reserveSignInAttempt } from "./lockout";
 import { decideSignup } from "./policy";
 
@@ -19,7 +20,17 @@ export type SendEmail = (request: EmailRequest) => Promise<void>;
 
 export type AuthDeps = {
   db: Database;
-  env: Pick<Env, "APP_URL" | "AUTH_SECRET" | "SIGNUP_MODE" | "TRUSTED_PROXIES" | "oauth">;
+  env: Pick<
+    Env,
+    | "APP_URL"
+    | "AUTH_SECRET"
+    | "SIGNUP_MODE"
+    | "TRUSTED_PROXIES"
+    | "oauth"
+    | "FRAPPE_OAUTH_BASE_URL"
+    | "FRAPPE_OAUTH_CLIENT_ID"
+    | "FRAPPE_OAUTH_CLIENT_SECRET"
+  >;
   sendEmail: SendEmail;
 };
 
@@ -58,6 +69,9 @@ async function newUserDefaults(db: Database): Promise<{ timeZone?: string; weekS
 }
 
 export function createAuth({ db, env, sendEmail }: AuthDeps) {
+  // The suite's Frappe provider: when configured, it is the account source and
+  // local account creation is switched off (see docs/design/frappe-sso.md).
+  const frappeSso = frappeOAuthSettings(env);
   const socialProviders = {
     ...(env.oauth.google && { google: { ...env.oauth.google, prompt: "select_account" as const } }),
     ...(env.oauth.microsoft && { microsoft: env.oauth.microsoft }),
@@ -104,6 +118,9 @@ export function createAuth({ db, env, sendEmail }: AuthDeps) {
     // credentials (NFR-007).
     account: { encryptOAuthTokens: true },
     user: {
+      // Frappe identities need a verified address before an account is created
+      // or linked (the IdP's email_verified claim, never a guess).
+      ...(frappeSso ? { validateUserInfo: validateFrappeUserInfo } : {}),
       // None of these are accepted from sign-up/update-user input; profile changes go through
       // the Zod-validated settings action.
       additionalFields: {
@@ -120,6 +137,9 @@ export function createAuth({ db, env, sendEmail }: AuthDeps) {
     session: { expiresIn: 7 * 24 * 60 * 60, updateAge: 24 * 60 * 60 },
     emailAndPassword: {
       enabled: true,
+      // With the suite provider configured there is no local sign-up: accounts
+      // are created on first SSO login (password sign-in and reset still work).
+      disableSignUp: Boolean(frappeSso),
       requireEmailVerification: true,
       minPasswordLength: 10,
       resetPasswordTokenExpiresIn: 60 * 60,
@@ -215,11 +235,18 @@ export function createAuth({ db, env, sendEmail }: AuthDeps) {
       }),
     },
     plugins: [
-      magicLink({
-        expiresIn: 15 * 60,
-        storeToken: "hashed",
-        sendMagicLink: async ({ email, url }) => sendEmail({ to: email, template: "magic-link", props: { url } }),
-      }),
+      // Generic OAuth is the fixed-provider flow: no extra package or table.
+      ...(frappeSso ? [frappeOAuthPlugin(frappeSso)] : []),
+      // Magic-link sign-in also creates accounts, so it is off in SSO-only mode.
+      ...(frappeSso
+        ? []
+        : [
+            magicLink({
+              expiresIn: 15 * 60,
+              storeToken: "hashed",
+              sendMagicLink: async ({ email, url }) => sendEmail({ to: email, template: "magic-link", props: { url } }),
+            }),
+          ]),
       nextCookies(), // must stay last
     ],
   });
