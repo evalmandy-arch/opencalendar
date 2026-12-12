@@ -19,21 +19,42 @@ export const FRAPPE_PROVIDER_ID = "frappe";
 
 export type FrappeOAuthSettings = {
   baseUrl: string;
+  /** Expected `iss` claim: the instance is pinned to this one issuer. */
+  issuer: string;
   clientId: string;
   clientSecret: string;
+};
+
+/** The suite role that maps to OpenCalendar's administrator. */
+export const SUITE_ADMIN_ROLE = "System Manager";
+
+const origin = (url: string) => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "";
+  }
 };
 
 /** Null unless all three values are set: the provider is then simply absent. */
 export function frappeOAuthSettings(config: {
   FRAPPE_OAUTH_BASE_URL?: string;
+  FRAPPE_OAUTH_ISSUER?: string;
   FRAPPE_OAUTH_CLIENT_ID?: string;
   FRAPPE_OAUTH_CLIENT_SECRET?: string;
 }): FrappeOAuthSettings | null {
-  const baseUrl = config.FRAPPE_OAUTH_BASE_URL?.trim();
+  const baseUrl = config.FRAPPE_OAUTH_BASE_URL?.trim().replace(/\/+$/, "");
   const clientId = config.FRAPPE_OAUTH_CLIENT_ID?.trim();
+  // The client secret belongs to this tenant's OAuth client only: it is read
+  // from this instance's environment/SecretStore, never shared.
   const clientSecret = config.FRAPPE_OAUTH_CLIENT_SECRET?.trim();
   if (!baseUrl || !clientId || !clientSecret) return null;
-  return { baseUrl: baseUrl.replace(/\/+$/, ""), clientId, clientSecret };
+  // One provider per instance, pinned by issuer: the issuer must be the same
+  // host as the endpoints we call, so a profile from another Frappe site is
+  // rejected even if it was signed by a valid client elsewhere.
+  const issuer = origin(config.FRAPPE_OAUTH_ISSUER?.trim() || baseUrl);
+  if (!issuer || issuer !== origin(baseUrl)) return null;
+  return { baseUrl, issuer, clientId, clientSecret };
 }
 
 const isVerified = (value: unknown) => value === true || value === "true";
@@ -51,13 +72,23 @@ export function frappeProfileEmail(profile: Record<string, unknown>): string | n
   return isVerified(profile.email_verified) && email ? email : null;
 }
 
-/** Maps only verified addresses; unverified profiles carry no email at all. */
+/** True when the suite's role claim grants administrator. */
+export function isSuiteAdmin(profile: Record<string, unknown>): boolean {
+  const roles = profile.roles;
+  return Array.isArray(roles) && roles.map(String).includes(SUITE_ADMIN_ROLE);
+}
+
+/**
+ * Maps only verified addresses (unverified profiles carry no email at all) and
+ * the administrator role from the suite's role claim - never from "first user".
+ */
 export function mapFrappeProfile(profile: Record<string, unknown>) {
   const email = frappeProfileEmail(profile);
   const name = typeof profile.name === "string" && profile.name.trim() ? profile.name.trim() : undefined;
   return {
     ...(email ? { email } : {}),
     emailVerified: Boolean(email),
+    role: isSuiteAdmin(profile) ? "admin" : "user",
     ...(name ? { name } : {}),
   };
 }
@@ -68,17 +99,24 @@ export type FrappeUserInfoSource = {
 };
 
 /**
- * Rejects unverified Frappe identities before Better Auth creates or links a
- * user. Runs for create-user, link-account and sign-in; the profile is the
- * fresh provider response, never the stored row.
+ * Rejects a Frappe identity that is unverified, has no stable subject, or was
+ * issued by another host. Runs for create-user, link-account and sign-in; the
+ * profile is the fresh provider response, never the stored row.
  */
-export function validateFrappeUserInfo(source: FrappeUserInfoSource) {
+export function validateFrappeUserInfo(source: FrappeUserInfoSource, expectedIssuer: string) {
   if (source.oauth?.providerId !== FRAPPE_PROVIDER_ID) return;
-  if (frappeProfileEmail(source.oauth.profile ?? {})) return;
-  return {
-    error: "email_not_verified",
-    errorDescription: "Verify your email address in the suite before signing in.",
-  };
+  const profile = source.oauth.profile ?? {};
+  const issuer = typeof profile.iss === "string" ? origin(profile.iss) : "";
+  if (issuer && issuer !== origin(expectedIssuer)) {
+    return { error: "issuer_mismatch", errorDescription: "This account belongs to another suite." };
+  }
+  if (typeof profile.sub !== "string" || !profile.sub) {
+    return { error: "missing_subject", errorDescription: "The suite did not identify the account." };
+  }
+  if (!frappeProfileEmail(profile)) {
+    return { error: "email_not_verified", errorDescription: "Verify your email address in the suite before signing in." };
+  }
+  return;
 }
 
 export function frappeOAuthPlugin(settings: FrappeOAuthSettings) {
@@ -96,14 +134,10 @@ export function frappeOAuthPlugin(settings: FrappeOAuthSettings) {
         scopes: ["openid", "email", "profile"],
         // Frappe's OAuth2 provider does not advertise PKCE support.
         pkce: false,
-        // Frappe's `sub` comes from "User Social Login"; fall back to the
-        // verified address so an account key always exists.
-        accountSubject: ({ profile }) => {
-          if (typeof profile.sub === "string" && profile.sub) return profile.sub;
-          const email = frappeProfileEmail(profile as Record<string, unknown>);
-          if (email) return email;
-          return String(profile.id ?? "");
-        },
+        // The suite sends the stable Frappe user ID as `sub`; there is no
+        // fallback, so a profile without it is rejected instead of keyed by a
+        // changeable address (see validateFrappeUserInfo).
+        accountSubject: ({ profile }) => (typeof profile.sub === "string" ? profile.sub : ""),
         mapProfileToUser: (profile) => mapFrappeProfile(profile as Record<string, unknown>),
       },
     ],

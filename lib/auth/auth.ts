@@ -28,6 +28,7 @@ export type AuthDeps = {
     | "TRUSTED_PROXIES"
     | "oauth"
     | "FRAPPE_OAUTH_BASE_URL"
+    | "FRAPPE_OAUTH_ISSUER"
     | "FRAPPE_OAUTH_CLIENT_ID"
     | "FRAPPE_OAUTH_CLIENT_SECRET"
   >;
@@ -120,7 +121,9 @@ export function createAuth({ db, env, sendEmail }: AuthDeps) {
     user: {
       // Frappe identities need a verified address before an account is created
       // or linked (the IdP's email_verified claim, never a guess).
-      ...(frappeSso ? { validateUserInfo: validateFrappeUserInfo } : {}),
+      ...(frappeSso
+        ? { validateUserInfo: (source: Parameters<typeof validateFrappeUserInfo>[0]) => validateFrappeUserInfo(source, frappeSso.issuer) }
+        : {}),
       // None of these are accepted from sign-up/update-user input; profile changes go through
       // the Zod-validated settings action.
       additionalFields: {
@@ -176,11 +179,15 @@ export function createAuth({ db, env, sendEmail }: AuthDeps) {
           before: async (user, context) => {
             const decision = await currentSignupDecision(user.email, context?.path === "/sign-up/email");
             if (!decision.allowed) throw signupRejected(decision.reason);
-            return { data: { ...user, ...(await newUserDefaults(db)), role: "user" } };
+            // With the suite provider the role comes from its role claim
+            // (mapProfileToUser), never from being the first account.
+            const role = frappeSso ? (user.role === "admin" ? "admin" : "user") : "user";
+            return { data: { ...user, ...(await newUserDefaults(db)), role } };
           },
           // First-run bootstrap happens after commit, under a lock: exactly one admin (AUTH-005).
+          // Under suite SSO there is no implicit admin: the suite's roles decide.
           after: async (user) => {
-            if (await promoteIfNoAdmin(db, user.id)) logger.info("auth.first_admin_created");
+            if (!frappeSso && (await promoteIfNoAdmin(db, user.id))) logger.info("auth.first_admin_created");
           },
         },
       },

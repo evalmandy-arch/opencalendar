@@ -1,6 +1,7 @@
 # CalDAV credentials for Booking in the suite
 
-Status: design (Track B). Nothing here changes production.
+Status: implemented suite-side endpoint + scratch test (Track B). Nothing here
+changes production.
 
 ## What exists today
 
@@ -10,64 +11,52 @@ Status: design (Track B). Nothing here changes production.
 - writes directly into Tymeslot's Postgres (`calendar_integrations`, `meeting_types`,
   `video_integrations`, `theme_customizations`, onboarding flags) through
   `su postgres -c psql` and `docker exec ... /app/bin/tymeslot rpc`,
-- leaves the plaintext credentials briefly inside the container
-  (`/app/data/tc_creds.txt`) before encrypting them.
+- leaves plaintext credentials briefly inside the container.
 
-It couples Booking to Tymeslot's private schema, needs host-level database access,
-and hands out full mailbox passwords.
+It couples Booking to Tymeslot's private schema, needs host-level database
+access, and hands out full mailbox passwords.
 
-## Proposed credential approach
+## Implemented credential endpoint (`ho_tenant.calendar`)
 
-**One app-specific CalDAV credential per user, minted by the suite at first sign-in,
-stored encrypted by Booking.**
-
-1. **Mint (suite side).** `ho_tenant` exposes an agent-only endpoint, signed with the
-   per-tenant agent secret exactly like `apply_config`:
-   `POST /api/method/ho_tenant.api.calendar_credential`
-   → `{ server_url, username, password, expires_at }` (password returned once).
-   The suite stores only a hash, scoped to CalDAV (VEVENT/VTODO) for that user, and
-   can revoke or rotate it. It is not an IMAP/SMTP/admin password.
-2. **Fetch (Booking side).** After the first successful Frappe sign-in, a pg-boss
-   job (`calendar-credential-provision`, idempotent per user) calls the endpoint and
-   stores the result. Sign-in never blocks on it; the job retries with backoff.
-3. **Store (Booking side).** The existing `credential` table, payload
-   `{ serverUrl, username, password }`, encrypted with AES-256-GCM under
-   `ENCRYPTION_KEY` (AAD = `credential.id`, format `v1:<iv>:<tag>:<ciphertext>`).
-   Decrypted only inside the CalDAV adapter for the duration of a request; never
-   logged, never returned to the browser. `invalid_at` marks a rejected credential.
-4. **Use.** The existing CalDAV adapter (`tsdav`, `lib/integrations/caldav.ts`)
-   reads busy times and writes events. `ALLOW_PRIVATE_NETWORK_INTEGRATIONS` stays
-   false unless the suite is on a private address.
-5. **Rotate/revoke.** On `401/403` the adapter sets `invalid_at` and emails the user
-   to reconnect. The suite can rotate the password; Booking re-fetches on reconnect.
-   `node cli.js rotate-keys` re-encrypts all stored credentials if
-   `ENCRYPTION_KEY` changes.
+- `issue_calendar_credential` is a whitelisted, non-guest method: the caller
+  proves who they are with **their own OAuth access token** (Frappe resolves the
+  bearer token to `frappe.session.user`). There is no agent secret and no
+  caller-supplied user id.
+- It rotates the user's mailbox **app password** (`User Settings.app_password`,
+  the credential `/dav/cal/` accepts), stores only its SHA-256 hash in the
+  per-user `HO Calendar Credential` record, and returns the plaintext once.
+- One record per user (`autoname: field:user`), so credentials are scoped to
+  that user and never shared.
+- `revoke_calendar_credential` rotates the app password again - the old value
+  stops working at the mail server, it is not merely hidden - and marks the
+  record revoked. A revoked user cannot issue again until an administrator
+  re-enables them.
 
 ## What replaces the provisioning script
 
 | Old script step | Replacement |
 | --- | --- |
-| read mailbox password | signed `calendar_credential` endpoint mints a CalDAV-only app credential |
+| read mailbox password | token-authenticated `issue_calendar_credential` |
 | `psql` inserts into `calendar_integrations` | Booking's own connect flow stores a `credential` row + `connected_calendar` rows |
-| `tymeslot rpc` for meeting types / video | Booking's admin settings (Suite Meet can be a link location) |
+| `tymeslot rpc` for meeting types / video | Booking admin settings (Suite Meet can be a link location) |
 | theme customization / onboarding flags | normal Booking UI, no cross-service writes |
-| host-side plaintext files | one-time HTTPS response, encrypted at rest immediately |
+| host-side plaintext files | one-time HTTPS response, never stored in plaintext |
 
-Net effect: the suite owns identity and credential issuance; Booking owns its own
-database. No host script, no cross-database writes, no mailbox password sharing.
+Booking stores the returned credential encrypted (AES-256-GCM, `ENCRYPTION_KEY`,
+AAD = `credential.id`) and decrypts it only inside the CalDAV adapter.
 
-## Security properties
+## What the scratch test proves
 
-- Least privilege: CalDAV-only, per user, revocable, expiring.
-- Agent transport is HMAC-signed with a timestamp window and replay-safe version,
-  the same scheme as `apply_config`.
-- At rest: AES-256-GCM with a 32-byte key; a different `ENCRYPTION_KEY` makes the
-  rows unreadable rather than silently wrong.
-- No credential ever appears in logs, URLs, or the public config payload.
+In `tenant-verify` (stock Frappe + `ho_tenant`, no production access):
 
-## Open questions
+- no token -> HTTP 403;
+- token A -> a credential for A only; token B -> a different credential for B;
+- after revoking A, A gets 403 while B still works;
+- the app-password store really changed on revoke.
 
-- Does the suite calendar expose a CalDAV endpoint of its own, or does this proxy
-  to Frappe Mail's `/dav/cal/`? The credential scope depends on the answer.
-- Expiry window and rotation grace period.
-- Whether Booking may write events or only read busy times in the first release.
+**Not yet proved there:** that `/dav/cal/` accepts the credential. That endpoint
+belongs to the mail service (`mail.hackabi.com`), which is not part of the
+scratch bench, so the test cannot reach it without deploying it. The credential
+is the same `User Settings.app_password` the current production script already
+uses for `/dav/cal/`, and the rotation path is exercised; an end-to-end DAV
+check needs the mail service in the scratch environment.

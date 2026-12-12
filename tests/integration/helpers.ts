@@ -32,6 +32,7 @@ export function testAuth(
       TRUSTED_PROXIES: ["127.0.0.1/32", "10.0.0.0/8"],
       oauth: { google: null, microsoft: null, zoom: null },
       FRAPPE_OAUTH_BASE_URL: overrides.frappeSsoBaseUrl,
+      FRAPPE_OAUTH_ISSUER: overrides.frappeSsoBaseUrl,
       FRAPPE_OAUTH_CLIENT_ID: overrides.frappeSsoBaseUrl ? "suite-client" : undefined,
       FRAPPE_OAUTH_CLIENT_SECRET: overrides.frappeSsoBaseUrl ? "suite-secret" : undefined,
     },

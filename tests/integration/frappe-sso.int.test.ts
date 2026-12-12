@@ -42,6 +42,8 @@ async function startIdp(profile: Record<string, unknown>): Promise<Idp> {
   await new Promise<void>((resolve) => idp.server.listen(0, "127.0.0.1", resolve));
   const address = idp.server.address();
   idp.baseUrl = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+  // Frappe sets `iss` to the suite's server URL; default the mock to its own.
+  idp.profile.iss ??= idp.baseUrl;
   return idp;
 }
 
@@ -75,14 +77,30 @@ async function signInThroughFrappe(idp: Idp, auth: ReturnType<typeof testAuth>["
 
 describe("suite sign-in through Frappe", () => {
   it("creates the account on first login when the address is verified", async () => {
-    const idp = await withIdp({ sub: "suite-user-1", email: "A@Example.com", email_verified: true, name: "Ada" });
+    const idp = await withIdp({
+      sub: "suite-user-1",
+      email: "A@Example.com",
+      email_verified: true,
+      name: "Ada",
+      roles: ["System Manager"],
+    });
     const { auth } = testAuth(db, { frappeSsoBaseUrl: idp.baseUrl });
 
     const response = await signInThroughFrappe(idp, auth);
     expect(response.status).toBe(302);
 
-    const rows = await db.select({ email: user.email, emailVerified: user.emailVerified }).from(user);
-    expect(rows).toEqual([{ email: "a@example.com", emailVerified: true }]);
+    const rows = await db.select({ email: user.email, emailVerified: user.emailVerified, role: user.role }).from(user);
+    // Admin comes from the suite's role claim, not from being the first user.
+    expect(rows).toEqual([{ email: "a@example.com", emailVerified: true, role: "admin" }]);
+  });
+
+  it("makes the first suite user a regular user without an admin claim", async () => {
+    const idp = await withIdp({ sub: "suite-user-0", email: "plain@example.com", email_verified: true, roles: ["Employee"] });
+    const { auth } = testAuth(db, { frappeSsoBaseUrl: idp.baseUrl });
+
+    await signInThroughFrappe(idp, auth);
+    const rows = await db.select({ role: user.role }).from(user);
+    expect(rows).toEqual([{ role: "user" }]);
   });
 
   it("refuses an unverified address: no account, no email mapped", async () => {
@@ -95,9 +113,10 @@ describe("suite sign-in through Frappe", () => {
   });
 
   it("links an existing account only when the provider verified the address", async () => {
-    const unverified = await withIdp({ sub: "suite-user-3", email: "c@example.com", email_verified: false });
-    const { auth } = testAuth(db, { frappeSsoBaseUrl: unverified.baseUrl });
-    await auth.handler(
+    // The local account is created before SSO is switched on (local sign-up is
+    // disabled once the suite provider is configured).
+    const local = testAuth(db);
+    await local.auth.handler(
       new Request("http://localhost:3000/api/auth/sign-up/email", {
         method: "POST",
         headers: { "content-type": "application/json", origin: "http://localhost:3000" },
@@ -106,8 +125,15 @@ describe("suite sign-in through Frappe", () => {
     );
     expect(await db.select().from(user)).toHaveLength(1);
 
+    const unverified = await withIdp({ sub: "suite-user-3", email: "c@example.com", email_verified: false });
+    const { auth } = testAuth(db, { frappeSsoBaseUrl: unverified.baseUrl });
     await signInThroughFrappe(unverified, auth).catch(() => undefined);
     expect(await db.select().from(account)).toHaveLength(0);
+
+    const verified = await withIdp({ sub: "suite-user-3", email: "c@example.com", email_verified: true });
+    const { auth: verifiedAuth } = testAuth(db, { frappeSsoBaseUrl: verified.baseUrl });
+    await signInThroughFrappe(verified, verifiedAuth);
+    expect(await db.select().from(account)).toHaveLength(1);
   });
 
   it("disables local sign-up when the suite provider is configured", async () => {

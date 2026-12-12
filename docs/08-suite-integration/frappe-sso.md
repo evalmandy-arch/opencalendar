@@ -50,13 +50,33 @@ Rules enforced in code:
 4. **Stable subject**: `accountSubject` uses Frappe's `sub`, falling back to the
    verified address (Frappe's `sub` comes from "User Social Login" and can be null).
 
-## Gap to close in the suite
+## Suite-side claims (designed, `ho_tenant`)
 
 Frappe 16.64.0's userinfo (`frappe/oauth.py:get_userinfo`) returns `sub`, `name`,
 `given_name`, `family_name`, `email`, `picture`, `roles`, `iss` - **no
-`email_verified`** and a possibly-null `sub`. Until the suite's provider asserts
-`email_verified` (only for accounts whose address is actually verified) and a
-stable `sub`, every sign-in is rejected by design.
+`email_verified`** and a possibly-null `sub` ("User Social Login").
+
+The suite adds the claims through Frappe's documented
+`override_whitelisted_methods` hook in `ho_tenant` (no core patch):
+
+- `sub` = the Frappe user name, stable across email changes.
+- `email_verified` = true only for an enabled user of this site (false, never
+  absent, otherwise).
+
+`accountSubject` uses `sub` only - there is no email fallback - and a profile
+without `sub` is rejected (`missing_subject`).
+
+## Authority rules
+
+- **No first-user admin.** Under suite SSO the implicit "first account is
+  admin" bootstrap is off; the role comes from the suite's `roles` claim
+  (`System Manager` -> `admin`), otherwise `user`.
+- **One provider per instance, pinned by issuer.** The provider is configured
+  once; `FRAPPE_OAUTH_ISSUER` (default: the base URL's origin) must match the
+  endpoints' origin, and a userinfo `iss` from another origin is rejected
+  (`issuer_mismatch`).
+- **Per-tenant client secret.** `FRAPPE_OAUTH_CLIENT_SECRET` is that tenant's
+  OAuth client secret, read from the instance's environment/SecretStore.
 
 ## Verification
 

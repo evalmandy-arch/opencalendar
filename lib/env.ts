@@ -61,6 +61,8 @@ const baseSchema = z.object({
   ZOOM_CLIENT_SECRET: optionalString,
   /** Sign in with the suite's Frappe provider (all three or the provider is off). */
   FRAPPE_OAUTH_BASE_URL: optionalString,
+  /** Expected issuer; defaults to the base URL's origin. */
+  FRAPPE_OAUTH_ISSUER: optionalString,
   FRAPPE_OAUTH_CLIENT_ID: optionalString,
   FRAPPE_OAUTH_CLIENT_SECRET: optionalString,
   JITSI_BASE_URL: z.preprocess(
