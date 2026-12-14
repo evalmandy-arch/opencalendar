@@ -136,8 +136,9 @@ export function createAuth({ db, env, sendEmail }: AuthDeps) {
         disabledAt: { type: "date", required: false, input: false },
       },
     },
-    // Sessions end after 7 days without use; each day of use extends them (documented in security.md).
-    session: { expiresIn: 7 * 24 * 60 * 60, updateAge: 24 * 60 * 60 },
+    // Business tenant decision: an absolute 12-hour session (updateAge equals
+    // expiresIn, so use never extends it), instead of upstream's 7 days.
+    session: { expiresIn: 12 * 60 * 60, updateAge: 12 * 60 * 60 },
     emailAndPassword: {
       enabled: true,
       // With the suite provider configured there is no local sign-up: accounts

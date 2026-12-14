@@ -59,6 +59,8 @@ const baseSchema = z.object({
   MICROSOFT_TENANT_ID: z.preprocess(emptyToUndefined, z.string().default("common")),
   ZOOM_CLIENT_ID: optionalString,
   ZOOM_CLIENT_SECRET: optionalString,
+  /** HMAC secret for suite -> Booking calls (session revoke on user disable). */
+  SUITE_WEBHOOK_SECRET: optionalString,
   /** Sign in with the suite's Frappe provider (all three or the provider is off). */
   FRAPPE_OAUTH_BASE_URL: optionalString,
   /** Expected issuer; defaults to the base URL's origin. */

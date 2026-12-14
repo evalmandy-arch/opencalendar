@@ -66,6 +66,24 @@ The suite adds the claims through Frappe's documented
 `accountSubject` uses `sub` only - there is no email fallback - and a profile
 without `sub` is rejected (`missing_subject`).
 
+## Per-sign-in behaviour
+
+`mapProfileToUser` runs on **every** OAuth callback, not only at creation:
+Better Auth's `resolveUserInfo` calls it in
+`better-auth/dist/plugins/generic-oauth/index.mjs` (v1.7.x) for both the sign-up
+and sign-in paths. A changed address or a lost `System Manager` role is
+therefore applied on the next sign-in.
+
+## Sessions and disabled users (decision)
+
+- **Session lifetime:** 12 hours idle, extended at most once an hour
+  (`expiresIn: 12h`, `updateAge: 1h`), replacing upstream's 7 days/24 hours.
+- **Disabled user:** `databaseHooks.session.create.before` already refuses a
+  session for a user with `disabledAt`. Existing sessions are not re-checked on
+  every request, so the suite's disable action must revoke them: the signed
+  webhook calls Better Auth's `revokeUserSessions` for that user. Until then,
+  `disabledAt` remains the second line of defence (no new session).
+
 ## Authority rules
 
 - **No first-user admin.** Under suite SSO the implicit "first account is

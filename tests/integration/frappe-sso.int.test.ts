@@ -1,6 +1,8 @@
 import { createServer, type Server } from "node:http";
+import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { account, user } from "@/db/schema";
+import { account, session, user } from "@/db/schema";
+import { revokeSessionsForUser } from "@/lib/auth/revoke";
 import { resetDatabase, testAuth, testDatabase } from "./helpers";
 
 /**
@@ -19,20 +21,21 @@ async function startIdp(profile: Record<string, unknown>): Promise<Idp> {
   const idp = { profile } as Idp;
   idp.server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", idp.baseUrl);
-    if (url.pathname === "/authorize") {
+    // The same paths Frappe's OAuth provider exposes.
+    if (url.pathname === "/api/method/frappe.integrations.oauth2.authorize") {
       const redirect = new URL(url.searchParams.get("redirect_uri") ?? "");
       redirect.searchParams.set("code", "test-code");
       redirect.searchParams.set("state", url.searchParams.get("state") ?? "");
       response.writeHead(302, { location: redirect.toString() });
       return response.end();
     }
-    if (url.pathname === "/token") {
+    if (url.pathname === "/api/method/frappe.integrations.oauth2.get_token") {
       response.setHeader("content-type", "application/json");
       return response.end(
         JSON.stringify({ access_token: "access-token", token_type: "Bearer", expires_in: 3600, scope: "openid email profile" }),
       );
     }
-    if (url.pathname === "/userinfo") {
+    if (url.pathname === "/api/method/frappe.integrations.oauth2.openid_profile") {
       response.setHeader("content-type", "application/json");
       return response.end(JSON.stringify(idp.profile));
     }
@@ -125,15 +128,46 @@ describe("suite sign-in through Frappe", () => {
     );
     expect(await db.select().from(user)).toHaveLength(1);
 
+    const frappeAccounts = () => db.select().from(account).where(eq(account.providerId, "frappe"));
+
     const unverified = await withIdp({ sub: "suite-user-3", email: "c@example.com", email_verified: false });
     const { auth } = testAuth(db, { frappeSsoBaseUrl: unverified.baseUrl });
     await signInThroughFrappe(unverified, auth).catch(() => undefined);
-    expect(await db.select().from(account)).toHaveLength(0);
+    expect(await frappeAccounts()).toHaveLength(0);
 
     const verified = await withIdp({ sub: "suite-user-3", email: "c@example.com", email_verified: true });
     const { auth: verifiedAuth } = testAuth(db, { frappeSsoBaseUrl: verified.baseUrl });
     await signInThroughFrappe(verified, verifiedAuth);
-    expect(await db.select().from(account)).toHaveLength(1);
+    expect(await frappeAccounts()).toHaveLength(1);
+  });
+
+  it("kills a disabled user's sessions through the revoke path", async () => {
+    const { auth } = testAuth(db);
+    const email = "leave@example.com";
+    await auth.handler(
+      new Request("http://localhost:3000/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+        body: JSON.stringify({ email, password: "correct horse battery", name: "L" }),
+      }),
+    );
+    await db.update(user).set({ emailVerified: true }).where(eq(user.email, email));
+    const signIn = await auth.handler(
+      new Request("http://localhost:3000/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+        body: JSON.stringify({ email, password: "correct horse battery" }),
+      }),
+    );
+    expect(signIn.status).toBe(200);
+    const [row] = await db.select({ id: user.id }).from(user).where(eq(user.email, email));
+    expect(await db.select().from(session)).toHaveLength(1);
+
+    // Disabled in the suite, then the signed revoke call arrives.
+    await db.update(user).set({ disabledAt: new Date() }).where(eq(user.id, row.id));
+    await revokeSessionsForUser(db, row.id);
+
+    expect(await db.select().from(session)).toHaveLength(0);
   });
 
   it("disables local sign-up when the suite provider is configured", async () => {
