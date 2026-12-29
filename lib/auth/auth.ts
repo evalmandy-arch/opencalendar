@@ -122,7 +122,12 @@ export function createAuth({ db, env, sendEmail }: AuthDeps) {
       // Frappe identities need a verified address before an account is created
       // or linked (the IdP's email_verified claim, never a guess).
       ...(frappeSso
-        ? { validateUserInfo: (source: Parameters<typeof validateFrappeUserInfo>[0]) => validateFrappeUserInfo(source, frappeSso.issuer) }
+        ? {
+            validateUserInfo: (data: {
+              user: Record<string, unknown>;
+              source: Parameters<typeof validateFrappeUserInfo>[0];
+            }) => validateFrappeUserInfo(data.source, frappeSso.issuer),
+          }
         : {}),
       // None of these are accepted from sign-up/update-user input; profile changes go through
       // the Zod-validated settings action.
